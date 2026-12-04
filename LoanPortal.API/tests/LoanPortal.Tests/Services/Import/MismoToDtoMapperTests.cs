@@ -76,8 +76,58 @@ namespace LoanPortal.Tests.Services.Import
             Assert.Equal((int)LoanType.Purchase, purchase.LoanType);
         }
 
+        [Fact]
+        public async Task Purchase_FillsEverySectionSoThePortalCanLoadIt()
+        {
+            var dto = await ImportAsync("Purchase", extraLoanXml: @"
+        <AMORTIZATION><AMORTIZATION_RULE>
+          <LoanAmortizationPeriodCount>360</LoanAmortizationPeriodCount>
+          <LoanAmortizationPeriodType>Month</LoanAmortizationPeriodType>
+        </AMORTIZATION_RULE></AMORTIZATION>");
+            var purchase = dto.Scenarios![0].Purchase!;
+
+            // A null MiPercent crashed the portal's quote load, leaving every field blank.
+            Assert.Equal(0m, purchase.PurchaseInfo!.MiPercent);
+            // Null sections keep all later sections locked in the portal.
+            Assert.NotNull(purchase.PropertyIncomeOffset);
+            Assert.NotNull(purchase.PrepaidItems);
+            Assert.NotNull(purchase.MiscFees);
+            Assert.NotNull(purchase.LenderFees);
+            Assert.NotNull(purchase.LoanProgram);
+            Assert.NotEmpty(purchase.BorrowerIncomes!);
+            // The portal stores the term in years.
+            Assert.Equal(30, purchase.LoanProgram!.Term);
+        }
+
+        [Fact]
+        public async Task County_WithCountySuffix_MatchesPortalCountyName()
+        {
+            var countyId = Guid.NewGuid();
+            var countyRepository = new Mock<ICountyLoanLimitRepository>();
+            countyRepository.Setup(r => r.FindByNameAsync(It.IsAny<string>())).ReturnsAsync((string name) =>
+                string.Equals(name, "Los Angeles", StringComparison.OrdinalIgnoreCase)
+                    ? new CountyLoanLimitEntity { Id = countyId, County = "Los Angeles" }
+                    : null);
+            var mapper = new MismoToDtoMapper(countyRepository.Object);
+
+            var xml = BuildXml("Purchase", extraLoanXml: "", relatedLoanXml: "", relatedLoanFirst: false,
+                collateralXml: @"<COLLATERALS><COLLATERAL><SUBJECT_PROPERTY><ADDRESS>
+                  <CountyName>Los Angeles County</CountyName></ADDRESS></SUBJECT_PROPERTY></COLLATERAL></COLLATERALS>");
+            var dto = await mapper.MapAsync(_parser.Parse(Encoding.UTF8.GetBytes(xml)), Guid.NewGuid());
+
+            Assert.Equal(countyId, dto.Scenarios![0].Purchase!.PurchaseInfo!.CountyID);
+            Assert.Equal("Los Angeles", dto.Scenarios[0].Purchase!.PurchaseInfo!.CountyName);
+        }
+
         private async Task<PreApprovalDTO> ImportAsync(
             string? purpose, string extraLoanXml = "", string relatedLoanXml = "", bool relatedLoanFirst = false)
+        {
+            var xml = BuildXml(purpose, extraLoanXml, relatedLoanXml, relatedLoanFirst, collateralXml: "");
+            return await _mapper.MapAsync(_parser.Parse(Encoding.UTF8.GetBytes(xml)), Guid.NewGuid());
+        }
+
+        private static string BuildXml(
+            string? purpose, string extraLoanXml, string relatedLoanXml, bool relatedLoanFirst, string collateralXml)
         {
             var purposeXml = purpose is null ? "" : $"<LoanPurposeType>{purpose}</LoanPurposeType>";
             var subjectLoan = $@"<LOAN LoanRoleType=""SubjectLoan"">
@@ -94,6 +144,7 @@ namespace LoanPortal.Tests.Services.Import
             var xml = $@"<?xml version=""1.0"" encoding=""utf-8""?>
 <MESSAGE xmlns=""http://www.mismo.org/residential/2009/schemas"">
   <DEAL_SETS><DEAL_SET><DEALS><DEAL>
+    {collateralXml}
     <LOANS>{loans}</LOANS>
     <PARTIES>
       <PARTY>
@@ -107,7 +158,7 @@ namespace LoanPortal.Tests.Services.Import
   </DEAL></DEALS></DEAL_SET></DEAL_SETS>
 </MESSAGE>";
 
-            return await _mapper.MapAsync(_parser.Parse(Encoding.UTF8.GetBytes(xml)), Guid.NewGuid());
+            return xml;
         }
     }
 }

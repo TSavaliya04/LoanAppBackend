@@ -40,9 +40,8 @@ public class MismoToDtoMapper
         var loanAmount = ParseDecimal(terms, ns, "BaseLoanAmount") ?? 0m;
         var interestRate = ParseDecimal(terms, ns, "NoteRatePercent") ?? 0m;
         var loanProgram = MapLoanProgram(GetText(terms, ns, "MortgageType"));
-        var term = ParseInt(message.Descendants(ns + "AMORTIZATION_RULE").FirstOrDefault(), ns, "LoanAmortizationPeriodCount");
-        var countyName = GetText(subjectAddress, ns, "CountyName");
-        var countyId = await FindCountyIdAsync(countyName);
+        var term = MapTermYears(message.Descendants(ns + "AMORTIZATION_RULE").FirstOrDefault(), ns);
+        var (countyId, countyName) = await FindCountyAsync(GetText(subjectAddress, ns, "CountyName"));
         var propertyType = MapPropertyType(property, ns);
         var occupancy = MapOccupancy(property, ns);
         var hazardInsurance = GetHousingExpense(expenses, ns, "HomeownersInsurance");
@@ -115,14 +114,53 @@ public class MismoToDtoMapper
         return scope.Descendants(ns + "REFINANCE").Any(element => !string.IsNullOrWhiteSpace(element.Value));
     }
 
-    private async Task<Guid?> FindCountyIdAsync(string? countyName)
+    /// <summary>
+    /// Matches the MISMO county against the portal's county list. ARIVE sends "Los Angeles County" while the
+    /// portal stores "Los Angeles", so retry without the suffix. Returns the portal's stored name when matched.
+    /// </summary>
+    private async Task<(Guid? Id, string? Name)> FindCountyAsync(string? countyName)
     {
         if (string.IsNullOrWhiteSpace(countyName))
-            return null;
+            return (null, null);
 
         var county = await _countyRepository.FindByNameAsync(countyName);
-        return county?.Id;
+        if (county is null)
+        {
+            var trimmed = System.Text.RegularExpressions.Regex.Replace(
+                countyName.Trim(), @"\s+(County|Parish|Borough)$", string.Empty,
+                System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+            if (!string.Equals(trimmed, countyName.Trim(), StringComparison.OrdinalIgnoreCase))
+                county = await _countyRepository.FindByNameAsync(trimmed);
+        }
+
+        return county is null ? (null, countyName) : (county.Id, county.County);
     }
+
+    /// <summary>The portal stores the loan term in years; MISMO gives the amortization period (usually months).</summary>
+    private static int MapTermYears(XElement? amortizationRule, XNamespace ns)
+    {
+        var count = ParseInt(amortizationRule, ns, "LoanAmortizationPeriodCount");
+        if (count <= 0)
+            return DefaultTermYears;
+
+        var periodType = GetText(amortizationRule, ns, "LoanAmortizationPeriodType");
+        var years = EqualsIgnoreCase(periodType, "Year") ? count : count / 12;
+        return years > 0 ? years : DefaultTermYears;
+    }
+
+    // Defaults the portal applies to a new quote (LoanPortal.Mobile pre-approval form defaults).
+    // ARIVE's MISMO export does not itemize these, so imported quotes get the same starting values.
+    private const int DefaultTermYears = 30;
+    private const decimal DefaultAppraisalFee = 800m;
+    private const decimal DefaultEscrowFees = 3000m;
+    private const decimal DefaultTitleFees = 3000m;
+    private const decimal DefaultThirdPartyLenderFee = 2495m;
+    private const int DefaultHazardInsuranceMonths = 6;
+    private const int DefaultPropertyTaxMonths = 6;
+    private const decimal DefaultRentalPercentage = 75m;
+    private const decimal DefaultMonthlyPropertyTaxPercentage = 1.25m;
+
+    private static int DaysLeftInMonth(DateTime now) => DateTime.DaysInMonth(now.Year, now.Month) - now.Day;
 
     private static PurchaseScenarioDTO MapPurchase(
         XElement message, XNamespace ns, DateTime now, XElement? primaryParty, XElement? secondaryParty,
@@ -136,8 +174,11 @@ public class MismoToDtoMapper
             ?? 0m;
         var downPayment = purchasePrice > 0m ? (purchasePrice - loanAmount) / purchasePrice * 100m : 0m;
         var monthlyTaxPercentage = purchasePrice > 0m && realEstateTax.HasValue
-            ? (decimal?)(realEstateTax.Value * 12m / purchasePrice * 100m)
-            : null;
+            ? Math.Round(realEstateTax.Value * 12m / purchasePrice * 100m, 5)
+            : DefaultMonthlyPropertyTaxPercentage;
+        var monthlyPropertyTax = realEstateTax ?? Math.Round(purchasePrice * monthlyTaxPercentage / 100m / 12m);
+        var monthlyHazardInsurance = hazardInsurance ?? 0m;
+        var prepaidInterestDays = DaysLeftInMonth(now);
 
         return new PurchaseScenarioDTO
         {
@@ -150,31 +191,59 @@ public class MismoToDtoMapper
                 DownPayment = downPayment,
                 AnnualInterestRate = interestRate,
                 MipFundingFee = 0m,
-                MiPercent = null,
+                // Must be a number, not null: the portal's purchase screen calls toFixed() on it when loading a quote,
+                // and a null aborts the load so none of the imported fields get displayed.
+                MiPercent = mortgageInsurance ?? 0m,
                 LoanProgram = (int)loanProgram,
                 PropertyType = propertyType,
                 OccupancyStatus = occupancy,
                 CountyID = countyId,
                 CountyName = countyName,
-                MonthlyPropertyTax = realEstateTax,
+                MonthlyPropertyTax = monthlyPropertyTax,
                 monthlyPropertyTaxPercentage = monthlyTaxPercentage,
-                HazardInsurance = hazardInsurance,
-                AssociationFee = associationFee,
+                HazardInsurance = monthlyHazardInsurance,
+                AssociationFee = associationFee ?? 0m,
                 CreatedAt = now,
                 UpdatedAt = now
             },
             BorrowerIncomes = MapBorrowerIncomes(parties, liabilities, ns, now),
-            LenderFees = new LenderFeesDTO { Id = Guid.NewGuid(), AgentName = GetFullName(loanOriginator, ns) ?? string.Empty, CreatedAt = now, UpdatedAt = now },
+            LenderFees = new LenderFeesDTO
+            {
+                Id = Guid.NewGuid(), AgentName = GetFullName(loanOriginator, ns) ?? string.Empty,
+                AppraisalFee = DefaultAppraisalFee, EscrowFees = DefaultEscrowFees,
+                TitleFees = DefaultTitleFees, ThirdPartyLenderFee = DefaultThirdPartyLenderFee,
+                CreatedAt = now, UpdatedAt = now
+            },
             LoanProgram = new LoanProgramDTO
             {
                 Id = Guid.NewGuid(), LoanProgram = (int)loanProgram, Price = purchasePrice,
                 InterestRate = interestRate, BaseLoanAmount = loanAmount, Term = term,
-                PropertyTax = realEstateTax, HazardInsurance = hazardInsurance, HoaFee = associationFee,
-                MortgageInsurance = mortgageInsurance, CreatedAt = now, UpdatedAt = now
+                PropertyTax = monthlyPropertyTax, HazardInsurance = monthlyHazardInsurance, HoaFee = associationFee ?? 0m,
+                MortgageInsurance = mortgageInsurance ?? 0m, CreatedAt = now, UpdatedAt = now
             },
-            PropertyIncomeOffset = null,
-            PrepaidItems = null,
-            MiscFees = null
+            // The portal unlocks each section only when the ones before it exist, so a null section here
+            // leaves every later section locked/blank. Fill them the same way the portal does for a new quote.
+            PropertyIncomeOffset = new PropertyIncomeOffsetDTO
+            {
+                MonthlyGrossRentalIncome = 0m, RentalPercentage = DefaultRentalPercentage,
+                SubjectPropertyPITIA = 0m, QualifyingRentalIncome = 0m, NetMonthlyImpactToDTI = 0m
+            },
+            PrepaidItems = new PrepaidItemsDTO
+            {
+                Id = Guid.NewGuid(),
+                PrepaidInterestDays = prepaidInterestDays,
+                PrepaidInterestAmount = Math.Round(loanAmount * (interestRate / 100m) / 365m * prepaidInterestDays),
+                HazardInsurance = monthlyHazardInsurance * 12m,
+                HazardInsuranceMonths = DefaultHazardInsuranceMonths,
+                HazardInsuranceReserves = monthlyHazardInsurance * DefaultHazardInsuranceMonths,
+                PropertyTaxMonths = DefaultPropertyTaxMonths,
+                PropertyTaxAmount = Math.Round(monthlyPropertyTax * DefaultPropertyTaxMonths)
+            },
+            MiscFees = new MiscFeesDTO
+            {
+                Id = Guid.NewGuid(), EarnestMoneyDeposit = 0m, SellerCredit = 0m, LenderCredit = 0m, MiscFee4 = 0m,
+                CreatedAt = now, UpdatedAt = now
+            }
         };
     }
 
@@ -217,7 +286,13 @@ public class MismoToDtoMapper
                 Id = Guid.NewGuid(), LoanProgram = (int)loanProgram, LienPosition = lienPosition, CreatedAt = now, UpdatedAt = now
             },
             BorrowerIncomes = MapRefinanceBorrowerIncomes(parties, liabilities, ns, now),
-            LenderFees = new RefinanceLenderFeesDTO { Id = Guid.NewGuid(), AgentName = GetFullName(loanOriginator, ns) ?? string.Empty, CreatedAt = now, UpdatedAt = now },
+            LenderFees = new RefinanceLenderFeesDTO
+            {
+                Id = Guid.NewGuid(), AgentName = GetFullName(loanOriginator, ns) ?? string.Empty,
+                AppraisalFee = DefaultAppraisalFee, EscrowFees = DefaultEscrowFees,
+                TitleFees = DefaultTitleFees, ThirdPartyLenderFee = DefaultThirdPartyLenderFee,
+                CreatedAt = now, UpdatedAt = now
+            },
             LoanProgram = new RefinanceLoanProgramDTO
             {
                 Id = Guid.NewGuid(), LoanProgram = (int)loanProgram, Price = estimatedValue,
@@ -325,7 +400,8 @@ public class MismoToDtoMapper
 
     private static MaritalStatus? GetMaritalStatus(XElement? party, XNamespace ns) => GetText(party, ns, "MaritalStatusType")?.ToLowerInvariant() switch
     {
-        "married" => MaritalStatus.Married, "single" => MaritalStatus.Single, "divorced" => MaritalStatus.Divorced,
+        // MISMO 3.4 values are Married / Separated / Unmarried; keep the others for vendor variants.
+        "married" => MaritalStatus.Married, "single" or "unmarried" => MaritalStatus.Single, "divorced" => MaritalStatus.Divorced,
         "widowed" => MaritalStatus.Widowed, "separated" => MaritalStatus.Separated, _ => null
     };
 

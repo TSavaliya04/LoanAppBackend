@@ -22,7 +22,7 @@ public class MismoToDtoMapper
         var document = payload.Document;
         var ns = payload.Namespace;
         var message = document.Descendants(ns + "MESSAGE").First();
-        var isRefinance = message.Descendants(ns + "REFINANCE").Any();
+        var isRefinance = IsRefinance(message, ns);
         var now = DateTime.UtcNow;
 
         var parties = message.Descendants(ns + "PARTY").ToList();
@@ -88,6 +88,31 @@ public class MismoToDtoMapper
             IsViewedByLO = true,
             Scenarios = new List<ScenarioDTO> { scenario }
         };
+    }
+
+    private static bool IsRefinance(XElement message, XNamespace ns)
+    {
+        var loans = message.Descendants(ns + "LOAN").ToList();
+        var subjectLoan = loans.FirstOrDefault(loan =>
+                EqualsIgnoreCase((string?)loan.Attribute("LoanRoleType") ?? GetText(loan, ns, "LoanRoleType"), "SubjectLoan"))
+            ?? (loans.Count == 1 ? loans[0] : null);
+        var scope = subjectLoan ?? message;
+
+        var purpose = scope.Descendants(ns + "LoanPurposeType")
+            .Select(element => element.Value.Trim())
+            .FirstOrDefault(value => value.Length > 0);
+
+        if (purpose is not null)
+        {
+            if (EqualsIgnoreCase(purpose, "Purchase"))
+                return false;
+            // MISMO 3.x uses "Refinance"; older/vendor variants include "CashOutRefinance", "NoCashOutRefinance".
+            if (purpose.Contains("Refinance", StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+
+        // No usable LoanPurposeType: only treat as refinance when a REFINANCE block actually carries data.
+        return scope.Descendants(ns + "REFINANCE").Any(element => !string.IsNullOrWhiteSpace(element.Value));
     }
 
     private async Task<Guid?> FindCountyIdAsync(string? countyName)

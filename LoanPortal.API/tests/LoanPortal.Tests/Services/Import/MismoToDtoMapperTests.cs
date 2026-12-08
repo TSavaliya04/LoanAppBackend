@@ -119,6 +119,120 @@ namespace LoanPortal.Tests.Services.Import
             Assert.Equal("Los Angeles", dto.Scenarios[0].Purchase!.PurchaseInfo!.CountyName);
         }
 
+        // Mirrors ARIVE's refinance layout: the existing mortgage carries its own TERMS_OF_LOAN and the
+        // owned-property ASSET carries its own PROPERTY_DETAIL, both ahead of the subject LOAN in the document.
+        private const string AriveRefinanceXml = @"<?xml version=""1.0""?>
+<MESSAGE xmlns=""http://www.mismo.org/residential/2009/schemas"" xmlns:xlink=""http://www.w3.org/1999/xlink"">
+  <DEAL_SETS><DEAL_SET><DEALS><DEAL>
+    <ASSETS>
+      <ASSET xlink:label=""ASSET_1""><OWNED_PROPERTY>
+        <OWNED_PROPERTY_DETAIL><OwnedPropertySubjectIndicator>true</OwnedPropertySubjectIndicator></OWNED_PROPERTY_DETAIL>
+        <PROPERTY><PROPERTY_DETAIL><PropertyEstimatedValueAmount>1000000.00</PropertyEstimatedValueAmount></PROPERTY_DETAIL></PROPERTY>
+      </OWNED_PROPERTY></ASSET>
+      <ASSET xlink:label=""ASSET_2""><OWNED_PROPERTY>
+        <OWNED_PROPERTY_DETAIL><OwnedPropertySubjectIndicator>false</OwnedPropertySubjectIndicator></OWNED_PROPERTY_DETAIL>
+      </OWNED_PROPERTY></ASSET>
+    </ASSETS>
+    <COLLATERALS><COLLATERAL><SUBJECT_PROPERTY>
+      <ADDRESS><CountyName>Honolulu County</CountyName></ADDRESS>
+      <PROPERTY_DETAIL>
+        <AttachmentType>Attached</AttachmentType><ConstructionMethodType>SiteBuilt</ConstructionMethodType>
+        <FinancedUnitCount>1</FinancedUnitCount><PropertyEstimatedValueAmount>800000.00</PropertyEstimatedValueAmount>
+        <PropertyUsageType>SecondHome</PropertyUsageType>
+      </PROPERTY_DETAIL>
+    </SUBJECT_PROPERTY></COLLATERAL></COLLATERALS>
+    <LIABILITIES>
+      <LIABILITY xlink:label=""LIABILITY_1""><LIABILITY_DETAIL>
+        <LiabilityMonthlyPaymentAmount>3000.00</LiabilityMonthlyPaymentAmount>
+        <LiabilityPayoffStatusIndicator>true</LiabilityPayoffStatusIndicator>
+        <LiabilityType>MortgageLoan</LiabilityType><LiabilityUnpaidBalanceAmount>400000.00</LiabilityUnpaidBalanceAmount>
+        <EXTENSION><MISMO><TERMS_OF_LOAN><LienPriorityType>FirstLien</LienPriorityType></TERMS_OF_LOAN></MISMO></EXTENSION>
+      </LIABILITY_DETAIL></LIABILITY>
+      <LIABILITY xlink:label=""LIABILITY_2""><LIABILITY_DETAIL>
+        <LiabilityMonthlyPaymentAmount>2000.00</LiabilityMonthlyPaymentAmount>
+        <LiabilityType>MortgageLoan</LiabilityType><LiabilityUnpaidBalanceAmount>250000.00</LiabilityUnpaidBalanceAmount>
+      </LIABILITY_DETAIL></LIABILITY>
+    </LIABILITIES>
+    <LOANS><LOAN LoanRoleType=""SubjectLoan"">
+      <AMORTIZATION><AMORTIZATION_RULE>
+        <LoanAmortizationPeriodCount>180</LoanAmortizationPeriodCount><LoanAmortizationPeriodType>Month</LoanAmortizationPeriodType>
+      </AMORTIZATION_RULE></AMORTIZATION>
+      <REFINANCE>{REFINANCE}</REFINANCE>
+      <TERMS_OF_LOAN>
+        <BaseLoanAmount>600000.00</BaseLoanAmount><LienPriorityType>FirstLien</LienPriorityType>
+        <LoanPurposeType>Refinance</LoanPurposeType><MortgageType>Conventional</MortgageType>
+        <NoteRatePercent>6.750</NoteRatePercent>
+      </TERMS_OF_LOAN>
+    </LOAN></LOANS>
+    <PARTIES><PARTY>
+      <INDIVIDUAL><NAME><FullName>Test Borrower</FullName></NAME></INDIVIDUAL>
+      <ROLES><ROLE xlink:label=""BORROWER_1"">
+        <BORROWER><BORROWER_DETAIL><BorrowerClassificationType>Primary</BorrowerClassificationType></BORROWER_DETAIL></BORROWER>
+        <ROLE_DETAIL><PartyRoleType>Borrower</PartyRoleType></ROLE_DETAIL>
+      </ROLE></ROLES>
+    </PARTY></PARTIES>
+    <RELATIONSHIPS>
+      <RELATIONSHIP xlink:from=""ASSET_1"" xlink:to=""LIABILITY_1""/>
+      <RELATIONSHIP xlink:from=""ASSET_2"" xlink:to=""LIABILITY_2""/>
+    </RELATIONSHIPS>
+  </DEAL></DEALS></DEAL_SET></DEAL_SETS>
+</MESSAGE>";
+
+        private Task<PreApprovalDTO> ImportRefinanceAsync(string refinanceXml) =>
+            _mapper.MapAsync(_parser.Parse(Encoding.UTF8.GetBytes(AriveRefinanceXml.Replace("{REFINANCE}", refinanceXml))), Guid.NewGuid());
+
+        [Fact]
+        public async Task Refinance_ReadsSubjectLoanAndSubjectProperty_NotLiabilityOrAssetCopies()
+        {
+            var refi = (await ImportRefinanceAsync(
+                "<RefinanceCashOutDeterminationType>CashOut</RefinanceCashOutDeterminationType>" +
+                "<RefinanceCashOutAmount>100000.00</RefinanceCashOutAmount>")).Scenarios![0].Refinance!;
+
+            Assert.Equal(600000m, refi.RefinanceInfo!.LoanAmount);
+            Assert.Equal(6.750m, refi.RefinanceInfo.InterestRate);
+            Assert.Equal(800000m, refi.RefinanceInfo.EstimatedPropertyValue);
+            Assert.Equal(75m, refi.RefinanceInfo.LTV);
+            Assert.Equal((int)PropertyType.CondoTownhome, refi.RefinanceInfo.PropertyType);
+            Assert.Equal((int)OccupancyStatus.SecondHome, refi.RefinanceInfo.OccupancyStatus);
+            Assert.Equal(15, refi.LoanProgram!.Term);
+            // Only the lien on the subject property, not the mortgage on the borrower's other property.
+            Assert.Equal(400000m, refi.RefinanceInfo.CurrentLoanBalance);
+        }
+
+        [Fact]
+        public async Task Refinance_CashOut_UsesPortalValueTwo_WithCashOutAndMaxAllowed()
+        {
+            var info = (await ImportRefinanceAsync(
+                "<RefinanceCashOutDeterminationType>CashOut</RefinanceCashOutDeterminationType>" +
+                "<RefinanceCashOutAmount>100000.00</RefinanceCashOutAmount>")).Scenarios![0].Refinance!.RefinanceInfo!;
+
+            Assert.Equal(2, info.RefinanceType);
+            Assert.Equal(100000m, info.DesiredCashOut);
+            Assert.Equal(200000m, info.MaxAllowed); // 800,000 x 75% - 400,000
+        }
+
+        [Theory]
+        [InlineData("<RefinanceCashOutDeterminationType>NoCashOut</RefinanceCashOutDeterminationType>")]
+        [InlineData("<RefinanceCashOutDeterminationType>LimitedCashOut</RefinanceCashOutDeterminationType>")]
+        [InlineData("")]
+        public async Task Refinance_NotCashOut_UsesPortalValueOne(string refinanceXml)
+        {
+            var info = (await ImportRefinanceAsync(refinanceXml)).Scenarios![0].Refinance!.RefinanceInfo!;
+
+            Assert.Equal(1, info.RefinanceType);
+            Assert.Equal(0m, info.DesiredCashOut);
+            Assert.Equal(0m, info.MaxAllowed);
+        }
+
+        [Fact]
+        public async Task Refinance_NoDetermination_ButCashOutAmount_IsCashOut()
+        {
+            var info = (await ImportRefinanceAsync("<RefinanceCashOutAmount>50000.00</RefinanceCashOutAmount>"))
+                .Scenarios![0].Refinance!.RefinanceInfo!;
+
+            Assert.Equal(2, info.RefinanceType);
+        }
+
         private async Task<PreApprovalDTO> ImportAsync(
             string? purpose, string extraLoanXml = "", string relatedLoanXml = "", bool relatedLoanFirst = false)
         {

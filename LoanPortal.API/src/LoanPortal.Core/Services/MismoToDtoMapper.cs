@@ -22,25 +22,30 @@ public class MismoToDtoMapper
         var document = payload.Document;
         var ns = payload.Namespace;
         var message = document.Descendants(ns + "MESSAGE").First();
-        var isRefinance = IsRefinance(message, ns);
+        // Read loan-level data from the subject loan only. ARIVE also nests TERMS_OF_LOAN inside existing-mortgage
+        // liabilities and PROPERTY_DETAIL inside owned-property assets, and those can come first in the document.
+        var loanScope = FindSubjectLoan(message, ns) ?? message;
+        var isRefinance = IsRefinance(loanScope, ns);
         var now = DateTime.UtcNow;
 
         var parties = message.Descendants(ns + "PARTY").ToList();
         var primaryParty = FindParty(parties, ns, "Borrower", "Primary");
         var secondaryParty = FindParty(parties, ns, "Borrower", "Secondary");
         var loanOriginator = FindParty(parties, ns, "LoanOriginator", null);
-        var terms = message.Descendants(ns + "TERMS_OF_LOAN").FirstOrDefault()
-            ?? throw new XmlParseException("Missing required MISMO element: <TERMS_OF_LOAN>.");
-        var property = message.Descendants(ns + "PROPERTY_DETAIL").FirstOrDefault();
-        var subjectAddress = message.Descendants(ns + "SUBJECT_PROPERTY")
-            .Descendants(ns + "ADDRESS").FirstOrDefault();
-        var expenses = message.Descendants(ns + "HOUSING_EXPENSE").ToList();
+        var terms = loanScope.Descendants(ns + "TERMS_OF_LOAN").FirstOrDefault(element => element.Descendants(ns + "BaseLoanAmount").Any())
+            ?? message.Descendants(ns + "TERMS_OF_LOAN").FirstOrDefault(element =>
+                element.Descendants(ns + "BaseLoanAmount").Any() && !element.Ancestors(ns + "LIABILITY").Any())
+            ?? throw new XmlParseException("Missing required MISMO element: <TERMS_OF_LOAN>/<BaseLoanAmount>.");
+        var subjectProperty = message.Descendants(ns + "SUBJECT_PROPERTY").FirstOrDefault();
+        var property = subjectProperty?.Descendants(ns + "PROPERTY_DETAIL").FirstOrDefault();
+        var subjectAddress = subjectProperty?.Descendants(ns + "ADDRESS").FirstOrDefault();
+        var expenses = loanScope.Descendants(ns + "HOUSING_EXPENSE").ToList();
         var liabilities = message.Descendants(ns + "LIABILITY").ToList();
 
         var loanAmount = ParseDecimal(terms, ns, "BaseLoanAmount") ?? 0m;
         var interestRate = ParseDecimal(terms, ns, "NoteRatePercent") ?? 0m;
         var loanProgram = MapLoanProgram(GetText(terms, ns, "MortgageType"));
-        var term = MapTermYears(message.Descendants(ns + "AMORTIZATION_RULE").FirstOrDefault(), ns);
+        var term = MapTermYears(loanScope.Descendants(ns + "AMORTIZATION_RULE").FirstOrDefault(), ns);
         var (countyId, countyName) = await FindCountyAsync(GetText(subjectAddress, ns, "CountyName"));
         var propertyType = MapPropertyType(property, ns);
         var occupancy = MapOccupancy(property, ns);
@@ -62,7 +67,7 @@ public class MismoToDtoMapper
         if (isRefinance)
         {
             scenario.Refinance = MapRefinance(
-                message, ns, now, primaryParty, secondaryParty, loanOriginator, parties, liabilities,
+                loanScope, ns, now, primaryParty, secondaryParty, loanOriginator, parties, liabilities,
                 property, terms, loanAmount, interestRate, loanProgram, term, countyName, countyId,
                 propertyType, occupancy, realEstateTax, hazardInsurance, associationFee, mortgageInsurance);
         }
@@ -89,14 +94,17 @@ public class MismoToDtoMapper
         };
     }
 
-    private static bool IsRefinance(XElement message, XNamespace ns)
+    private static XElement? FindSubjectLoan(XElement message, XNamespace ns)
     {
         var loans = message.Descendants(ns + "LOAN").ToList();
-        var subjectLoan = loans.FirstOrDefault(loan =>
+        return loans.FirstOrDefault(loan =>
                 EqualsIgnoreCase((string?)loan.Attribute("LoanRoleType") ?? GetText(loan, ns, "LoanRoleType"), "SubjectLoan"))
             ?? (loans.Count == 1 ? loans[0] : null);
-        var scope = subjectLoan ?? message;
+    }
 
+    /// <param name="scope">The subject LOAN element (or the whole MESSAGE when no subject loan can be identified).</param>
+    private static bool IsRefinance(XElement scope, XNamespace ns)
+    {
         var purpose = scope.Descendants(ns + "LoanPurposeType")
             .Select(element => element.Value.Trim())
             .FirstOrDefault(value => value.Length > 0);
@@ -159,6 +167,58 @@ public class MismoToDtoMapper
     private const int DefaultPropertyTaxMonths = 6;
     private const decimal DefaultRentalPercentage = 75m;
     private const decimal DefaultMonthlyPropertyTaxPercentage = 1.25m;
+
+    // Portal's "Cash Out or Rate & Term" values (RefinanceInfoForm): "1" = Rate and Term, "2" = Cash Out.
+    private const int RefinanceTypeRateAndTerm = 1;
+    private const int RefinanceTypeCashOut = 2;
+
+    /// <summary>
+    /// MISMO RefinanceCashOutDeterminationType: CashOut, LimitedCashOut, NoCashOut, Unknown.
+    /// LimitedCashOut is how agencies classify a rate-and-term refinance.
+    /// </summary>
+    private static int MapRefinanceType(string? determination, decimal? cashOutAmount) => determination?.ToLowerInvariant() switch
+    {
+        "cashout" => RefinanceTypeCashOut,
+        "nocashout" or "limitedcashout" => RefinanceTypeRateAndTerm,
+        _ => cashOutAmount > 0m ? RefinanceTypeCashOut : RefinanceTypeRateAndTerm
+    };
+
+    private static readonly XNamespace XLink = "http://www.w3.org/1999/xlink";
+
+    /// <summary>
+    /// Liabilities secured by the subject property. ARIVE links them through RELATIONSHIP elements from the
+    /// owned-property ASSET flagged OwnedPropertySubjectIndicator=true to its LIABILITY. When those links are
+    /// absent, fall back to mortgages marked for payoff, then to every liability.
+    /// </summary>
+    private static List<XElement> SubjectPropertyLiens(List<XElement> liabilities, XNamespace ns)
+    {
+        var deal = liabilities.FirstOrDefault()?.Ancestors(ns + "DEAL").FirstOrDefault();
+        if (deal is null)
+            return liabilities;
+
+        var subjectAssetLabels = deal.Descendants(ns + "ASSET")
+            .Where(asset => ParseBoolean(GetText(asset, ns, "OwnedPropertySubjectIndicator")))
+            .Select(asset => (string?)asset.Attribute(XLink + "label"))
+            .Where(label => !string.IsNullOrEmpty(label))
+            .ToHashSet(StringComparer.Ordinal);
+
+        var linkedLiabilityLabels = deal.Descendants(ns + "RELATIONSHIP")
+            .Where(rel => subjectAssetLabels.Contains((string?)rel.Attribute(XLink + "from") ?? string.Empty))
+            .Select(rel => (string?)rel.Attribute(XLink + "to"))
+            .Where(label => !string.IsNullOrEmpty(label))
+            .ToHashSet(StringComparer.Ordinal);
+
+        var linked = liabilities
+            .Where(liability => linkedLiabilityLabels.Contains((string?)liability.Attribute(XLink + "label") ?? string.Empty))
+            .ToList();
+        if (linked.Count > 0)
+            return linked;
+
+        var payoffs = liabilities
+            .Where(liability => ParseBoolean(GetText(GetLiabilityDetail(liability, ns), ns, "LiabilityPayoffStatusIndicator")))
+            .ToList();
+        return payoffs.Count > 0 ? payoffs : liabilities;
+    }
 
     private static int DaysLeftInMonth(DateTime now) => DateTime.DaysInMonth(now.Year, now.Month) - now.Day;
 
@@ -254,15 +314,25 @@ public class MismoToDtoMapper
         string? countyName, Guid? countyId, int propertyType, int occupancy, decimal? realEstateTax,
         decimal? hazardInsurance, decimal? associationFee, decimal? mortgageInsurance)
     {
-        var estimatedValue = ParseDecimal(property, ns, "PropertyEstimatedValueAmount") ?? 0m;
-        var ltv = estimatedValue > 0m ? loanAmount / estimatedValue * 100m : 0m;
+        var estimatedValue = ParseDecimal(property, ns, "PropertyEstimatedValueAmount")
+            ?? ParseDecimal(message.Document?.Descendants(ns + "SUBJECT_PROPERTY").FirstOrDefault(), ns, "PropertyValuationAmount")
+            ?? 0m;
+        var ltv = estimatedValue > 0m ? Math.Round(loanAmount / estimatedValue * 100m, 2) : 0m;
         var refinance = message.Descendants(ns + "REFINANCE").FirstOrDefault();
-        var currentLoanBalance = liabilities
+        var subjectLiens = SubjectPropertyLiens(liabilities, ns);
+        var currentLoanBalance = subjectLiens
             .Where(liability => EqualsIgnoreCase(GetText(GetLiabilityDetail(liability, ns), ns, "LiabilityType"), "MortgageLoan"))
             .Sum(liability => ParseDecimal(GetLiabilityDetail(liability, ns), ns, "LiabilityUnpaidBalanceAmount") ?? 0m);
-        var heloc = liabilities.FirstOrDefault(liability =>
+        var heloc = subjectLiens.FirstOrDefault(liability =>
             EqualsIgnoreCase(GetText(GetLiabilityDetail(liability, ns), ns, "LiabilityType"), "HELOC"));
         var lienPosition = EqualsIgnoreCase(GetText(terms, ns, "LienPriorityType"), "FirstLien") ? 1 : 2;
+        var desiredCashOut = ParseDecimal(refinance, ns, "RefinanceCashOutAmount")
+            ?? ParseDecimal(refinance, ns, "EstimatedCashOutAmount");
+        var refinanceType = MapRefinanceType(GetText(refinance, ns, "RefinanceCashOutDeterminationType"), desiredCashOut);
+        // Same formula the portal uses (RefinanceTab): only cash-out refinances have a max-allowed cash-out.
+        var maxAllowed = refinanceType == RefinanceTypeCashOut && loanAmount > 0m && currentLoanBalance > 0m
+            ? Math.Round(estimatedValue * (ltv / 100m) - currentLoanBalance)
+            : 0m;
 
         return new RefinanceScenarioDTO
         {
@@ -271,12 +341,15 @@ public class MismoToDtoMapper
             {
                 Id = Guid.NewGuid(), EstimatedPropertyValue = estimatedValue, LoanAmount = loanAmount, LTV = ltv,
                 CurrentLoanBalance = currentLoanBalance, CurrentUnpaidBalance = currentLoanBalance,
-                RefinanceType = EqualsIgnoreCase(GetText(refinance, ns, "RefinanceCashOutDeterminationType"), "CashOut") ? 1 : 0,
-                InterestRate = interestRate, DesiredCashOut = ParseDecimal(refinance, ns, "RefinanceCashOutAmount"),
-                MaxAllowed = null, MonthlyTaxAmount = realEstateTax,
+                RefinanceType = refinanceType,
+                InterestRate = interestRate,
+                DesiredCashOut = refinanceType == RefinanceTypeCashOut ? desiredCashOut ?? 0m : 0m,
+                MaxAllowed = maxAllowed, MonthlyTaxAmount = realEstateTax,
                 AnnualTaxAmount = realEstateTax.HasValue ? realEstateTax.Value * 12m : null,
-                MipRate = mortgageInsurance, MI = mortgageInsurance, HazardInsurance = hazardInsurance,
-                AssociationFee = associationFee, CreditLimit = ParseDecimal(GetLiabilityDetail(heloc, ns), ns, "CreditLimitAmount"),
+                // MipRate is a percentage in the portal (FHA default 1.75), not the monthly MI dollar amount.
+                MipRate = loanProgram == LoanProgram.FHA ? 1.75m : 0m,
+                MI = mortgageInsurance ?? 0m, HazardInsurance = hazardInsurance ?? 0m,
+                AssociationFee = associationFee ?? 0m, CreditLimit = ParseDecimal(GetLiabilityDetail(heloc, ns), ns, "CreditLimitAmount"),
                 CurrentDrawAmount = ParseDecimal(GetLiabilityDetail(heloc, ns), ns, "LiabilityUnpaidBalanceAmount"),
                 PropertyType = propertyType, OccupancyStatus = occupancy, CountyID = countyId, CountyName = countyName,
                 CreatedAt = now, UpdatedAt = now

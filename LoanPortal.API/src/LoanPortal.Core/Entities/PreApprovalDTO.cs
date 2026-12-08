@@ -192,7 +192,7 @@ namespace LoanPortal.Core.Entities
         public int? PropertyType { get; set; }
 
         [BsonElement("refinanceType")]
-        public int RefinanceType { get; set; }  // 0 = Rate and Term, 1 = Cash Out
+        public int RefinanceType { get; set; }  // 1 = Rate and Term, 2 = Cash Out (matches the portal's form values)
 
         [BsonElement("interestRate")]
         public decimal InterestRate { get; set; }

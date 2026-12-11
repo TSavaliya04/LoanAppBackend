@@ -2,6 +2,7 @@ using LoanPortal.Core.Entities;
 using LoanPortal.Core.Interfaces;
 using LoanPortal.Core.Repositories;
 using LoanPortal.Shared.Enum;
+using Microsoft.Extensions.Logging;
 
 namespace LoanPortal.Core.Services
 {

@@ -9,6 +9,7 @@ using MongoDB.Driver;
 using System.Text;
 using System.Xml.Linq;
 using static MongoDB.Bson.Serialization.Serializers.SerializerHelper;
+using Microsoft.Extensions.Logging;
 
 namespace LoanPortal.Core.Services;
 

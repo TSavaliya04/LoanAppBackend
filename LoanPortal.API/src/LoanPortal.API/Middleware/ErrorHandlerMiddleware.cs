@@ -2,6 +2,7 @@ using System.ComponentModel.DataAnnotations;
 using System.Net;
 using System.Text.Json;
 using LoanPortal.Core.Exceptions;
+using Microsoft.Extensions.Logging;
 
 namespace LoanPortal.API.Middleware;
 public class ErrorHandlerMiddleware
@@ -26,7 +27,7 @@ public class ErrorHandlerMiddleware
       var (statusCode, message) = error switch
       {
         ImportValidationException => ((int)HttpStatusCode.BadRequest, error.Message),
-        ValidationException => ((int)HttpStatusCode.BadRequest, error.Message),
+        // ValidationException => ((int)HttpStatusCode.BadRequest, error.Message),
         XmlParseException => ((int)HttpStatusCode.BadRequest, error.Message),
         TemporaryPasswordExpiredException => ((int)HttpStatusCode.Forbidden, error.Message),
         ForbiddenException => ((int)HttpStatusCode.Forbidden, error.Message),
@@ -38,11 +39,11 @@ public class ErrorHandlerMiddleware
 
       // One event, with the exception object so the stack trace and inner
       // exceptions are preserved and searchable.
-      _logger.LogError(error,
-        "Unhandled exception for {RequestMethod} {RequestPath} (CorrelationId: {CorrelationId})",
-        context.Request.Method,
-        context.Request.Path,
-        context.TraceIdentifier);
+      // _logger.LogError(error,
+      //   "Unhandled exception for {RequestMethod} {RequestPath} (CorrelationId: {CorrelationId})",
+      //   context.Request.Method,
+      //   context.Request.Path,
+      //   context.TraceIdentifier);
 
       if (context.Response.HasStarted)
         return;

@@ -31,6 +31,7 @@ namespace LoanPortal.Core.Services
         private readonly ICompanyRepository _companyRepository;
         private readonly INotificationService _notificationService;
         private readonly ITeamRepository _teamRepository;
+        private readonly IQuoteShareRepository _quoteShareRepository;
         private readonly ILogger<UserService> _logger;
 
         public UserService(
@@ -44,8 +45,10 @@ namespace LoanPortal.Core.Services
             ICompanyRepository companyRepository,
             ITeamRepository teamRepository,
             INotificationService notificationService,
+            IQuoteShareRepository quoteShareRepository,
             ILogger<UserService>? logger = null)
         {
+            _quoteShareRepository = quoteShareRepository;
             _userHelper = userHelper;
             _config = config;
             _httpClientService = httpClientService;
@@ -331,6 +334,15 @@ namespace LoanPortal.Core.Services
 
                 // Update the user document
                 await _userRepository.UpdateUserProfileAsync(targetUserId, updateEntity);
+
+                // Leaving the company (deactivated or moved): drop access to quotes others shared with this user.
+                // Quotes this user owns, and shares they created, are kept.
+                bool deactivated = existingUser.IsActive && !updateEntity.IsActive;
+                bool changedCompany = existingUser.CompanyId != updateEntity.CompanyId;
+                if (deactivated || changedCompany)
+                {
+                    await _quoteShareRepository.DeleteBySharedWithUserAsync(targetUserId);
+                }
 
                 // Track last activity for normal users updating their own profile
                 if (_loginUserDetails.Role == Shared.Enum.UserRole.User && targetUserId == currentUserId)

@@ -22,7 +22,7 @@ namespace LoanPortal.Core.Repositories
         Task<List<PreApprovalDocument>> GetByPreApprovedDateRange(Guid? teamId, Guid? userId, DateTime startDate, DateTime endDate);
         Task<List<PreApprovalDocument>> GetByDateRangeAdmin(DateTime startDate, DateTime endDate);
         Task<List<PreApprovalDocument>> GetByStatusChangeDateRange(DateTime startDate, DateTime endDate);
-        Task<(List<PreApprovalDocument> Items, int TotalCount)> GetRecentQuotesAsync(Guid? teamId, Guid? userId, GetContinueWorkingRequest request);
+        Task<(List<PreApprovalDocument> Items, int TotalCount)> GetRecentQuotesAsync(Guid userId, List<Guid> sharedPreApprovalIds, GetContinueWorkingRequest request);
         Task<List<BsonDocument>> GetClosedEscrowAggregated(DateTime startDate, DateTime endDate, HashSet<Guid>? companyUserIds = null);
     }
 }

@@ -30,6 +30,10 @@ namespace LoanPortal.API.Controllers.PreApproval
             {
                 return NotFound(ErrorResponse<BorrowerInfoDTO>(404, ex.Message));
             }
+            catch (ForbiddenException ex)
+            {
+                return StatusCode(403, ErrorResponse<object>(403, ex.Message));
+            }
             catch (Exception ex)
             {
                 return StatusCode(500, ErrorResponse<BorrowerInfoDTO>(500, ex.Message));
@@ -43,6 +47,10 @@ namespace LoanPortal.API.Controllers.PreApproval
             {
                 var result = await _preApprovalService.GetQuoteList(status);
                 return Ok(SuccessResponse(result));
+            }
+            catch (ForbiddenException ex)
+            {
+                return StatusCode(403, ErrorResponse<object>(403, ex.Message));
             }
             catch (Exception ex)
             {
@@ -58,6 +66,10 @@ namespace LoanPortal.API.Controllers.PreApproval
                 var result = await _preApprovalService.GetPreApprovalReport(preApprovalId, scenarioId);
                 return Ok(SuccessResponse(result));
             }
+            catch (ForbiddenException ex)
+            {
+                return StatusCode(403, ErrorResponse<object>(403, ex.Message));
+            }
             catch (Exception ex)
             {
                 return StatusCode(500, ErrorResponse<PreApprovalReport>(500, ex.Message));
@@ -71,6 +83,10 @@ namespace LoanPortal.API.Controllers.PreApproval
             {
                 var result = await _preApprovalService.GetFHAReport(preApprovalId, scenarioId);
                 return Ok(SuccessResponse(result));
+            }
+            catch (ForbiddenException ex)
+            {
+                return StatusCode(403, ErrorResponse<object>(403, ex.Message));
             }
             catch (Exception ex)
             {
@@ -86,6 +102,10 @@ namespace LoanPortal.API.Controllers.PreApproval
                 var result = await _preApprovalService.GetQuickQuote(preApprovalId, scenarioId);
                 return Ok(SuccessResponse(result));
             }
+            catch (ForbiddenException ex)
+            {
+                return StatusCode(403, ErrorResponse<object>(403, ex.Message));
+            }
             catch (Exception ex)
             {
                 return StatusCode(500, ErrorResponse<QuickQuote>(500, ex.Message));
@@ -100,6 +120,10 @@ namespace LoanPortal.API.Controllers.PreApproval
                 var result = await _preApprovalService.GetDashboardData();
                 return Ok(SuccessResponse(result));
             }
+            catch (ForbiddenException ex)
+            {
+                return StatusCode(403, ErrorResponse<object>(403, ex.Message));
+            }
             catch (Exception ex)
             {
                 return StatusCode(500, ErrorResponse<DashboardDTO>(500, ex.Message));
@@ -113,6 +137,10 @@ namespace LoanPortal.API.Controllers.PreApproval
             {
                 var result = await _preApprovalService.GetContinueWorkingQuotes(request.Params);
                 return Ok(SuccessResponse(result));
+            }
+            catch (ForbiddenException ex)
+            {
+                return StatusCode(403, ErrorResponse<object>(403, ex.Message));
             }
             catch (Exception ex)
             {
@@ -131,6 +159,10 @@ namespace LoanPortal.API.Controllers.PreApproval
             catch (NotFoundException ex)
             {
                 return NotFound(ErrorResponse<CreateLoanFileResponse>(404, ex.Message));
+            }
+            catch (ForbiddenException ex)
+            {
+                return StatusCode(403, ErrorResponse<object>(403, ex.Message));
             }
             catch (Exception ex)
             {

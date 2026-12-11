@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
+using LoanPortal.Shared.Enum;
 
 namespace LoanPortal.Core.Entities
 {
@@ -18,6 +19,10 @@ namespace LoanPortal.Core.Entities
         public int TotalScenarios { get; set; }
         public bool IsCreatedByBorrower { get; set; }
         public bool IsViewedByLO { get; set; }
+        public bool IsOwner { get; set; }
+        public bool CanEdit { get; set; }
+        public int SharedWithCount { get; set; }
+        public string? SharedByName { get; set; }
     }
 
     public class PagedContinueWorkingQuotesDTO
@@ -32,6 +37,8 @@ namespace LoanPortal.Core.Entities
     {
         /// <summary>0 = all statuses, any other value filters by that ApplicationStatus</summary>
         public int? Status { get; set; }
+
+        public QuoteListScope Scope { get; set; } = QuoteListScope.All;
     }
 
     public class GetContinueWorkingRequestWrapper

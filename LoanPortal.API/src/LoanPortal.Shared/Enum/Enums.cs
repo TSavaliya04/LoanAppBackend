@@ -223,5 +223,21 @@ namespace LoanPortal.Shared.Enum
         Retired     = 4,
         Veteran     = 5
     }
+
+    // Ordered: a higher value includes every right of the lower ones.
+    public enum QuoteAccess
+    {
+        None  = 0,
+        View  = 1,
+        Edit  = 2,
+        Owner = 3
+    }
+
+    public enum QuoteListScope
+    {
+        All          = 0,
+        Mine         = 1,
+        SharedWithMe = 2
+    }
 }
 

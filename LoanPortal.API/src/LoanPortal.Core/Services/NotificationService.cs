@@ -10,21 +10,24 @@ namespace LoanPortal.Core.Services
         private readonly IEnumerable<INotificationEventHandler> _handlers;
         private readonly INotificationRepository _notificationRepo;
         private readonly IUserRepository _userRepo;
-        private readonly ICompanyRepository _companyRepo;
         private readonly IFcmService _fcmService;
+        private readonly IQuoteShareRepository _quoteShareRepo;
+        private readonly ILogger<NotificationService> _logger;
 
         public NotificationService(
             IEnumerable<INotificationEventHandler> handlers,
             INotificationRepository notificationRepo,
             IUserRepository userRepo,
-            ICompanyRepository companyRepo,
-            IFcmService fcmService)
+            IFcmService fcmService,
+            IQuoteShareRepository quoteShareRepo,
+            ILogger<NotificationService> logger)
         {
             _handlers         = handlers;
             _notificationRepo = notificationRepo;
             _userRepo         = userRepo;
-            _companyRepo      = companyRepo;
             _fcmService       = fcmService;
+            _quoteShareRepo   = quoteShareRepo;
+            _logger           = logger;
         }
 
         // ── Event triggers ──────────────────────────────────────────────────
@@ -55,7 +58,7 @@ namespace LoanPortal.Core.Services
         {
             try
             {
-                var companyMates = await GetValidCompanyMatesAsync(actor);
+                var companyMates = await GetQuoteParticipantsAsync(quote, actor);
                 var context = new NotificationContext
                 {
                     Type         = NotificationType.QuoteUpdated,
@@ -77,7 +80,7 @@ namespace LoanPortal.Core.Services
         {
             try
             {
-                var companyMates = await GetValidCompanyMatesAsync(actor);
+                var companyMates = await GetQuoteParticipantsAsync(quote, actor);
                 var context = new NotificationContext
                 {
                     Type         = NotificationType.QuoteStatusChanged,
@@ -92,7 +95,36 @@ namespace LoanPortal.Core.Services
             }
             catch (Exception ex)
             {
-                Console.WriteLine($"[NotificationService] NotifyQuoteStatusChangedAsync failed: {ex.Message}");
+                _logger.LogError(ex,
+                    "Failed to send QuoteStatusChanged notification for quote {QuoteId} ({OldStatus} -> {NewStatus}).",
+                    quote.Id, oldStatus, newStatus);
+            }
+        }
+
+        public async Task NotifyQuoteSharedAsync(
+            PreApprovalDocument quote, UserEntity actor, List<Guid> recipientUserIds, bool sendPush = true)
+        {
+            try
+            {
+                var recipients = recipientUserIds == null || recipientUserIds.Count == 0
+                    ? new List<UserEntity>()
+                    : (await _userRepo.GetUsersByIds(recipientUserIds.Distinct().ToList()))
+                        .Where(u => u.IsActive && u.Id != actor.Id)
+                        .ToList();
+
+                var context = new NotificationContext
+                {
+                    Type         = NotificationType.QuoteShared,
+                    Quote        = quote,
+                    Actor        = actor,
+                    CompanyMates = recipients,
+                    SendPush     = sendPush
+                };
+                await DispatchAsync(context);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Failed to send QuoteShared notification for quote {QuoteId}.", quote.Id);
             }
         }
 
@@ -219,29 +251,21 @@ namespace LoanPortal.Core.Services
             }
         }
 
-        /// <summary>
-        /// Fetches and filters company-mates for the given actor:
-        ///   - Actor must have a non-null CompanyId
-        ///   - Company name must not be null or "N/A"
-        ///   - The actor themselves is excluded from the result
-        /// </summary>
-        private async Task<List<UserEntity>> GetValidCompanyMatesAsync(UserEntity actor)
+        // Everyone who can open the quote (owner + users it is shared with), minus the actor.
+        private async Task<List<UserEntity>> GetQuoteParticipantsAsync(PreApprovalDocument quote, UserEntity actor)
         {
-            if (actor.CompanyId == null)
+            var shares = await _quoteShareRepo.GetByPreApprovalIdAsync(quote.Id);
+            var userIds = shares.Select(s => s.SharedWithUserId)
+                .Append(quote.UserId)
+                .Where(id => id != actor.Id && id != Guid.Empty)
+                .Distinct()
+                .ToList();
+
+            if (userIds.Count == 0)
                 return new List<UserEntity>();
 
-            var company = await _companyRepo.GetCompanyByIdAsync(actor.CompanyId.Value);
-            if (company == null ||
-                string.IsNullOrWhiteSpace(company.Name) ||
-                company.Name.Trim().Equals("N/A", StringComparison.OrdinalIgnoreCase))
-            {
-                return new List<UserEntity>();
-            }
-
-            var allCompanyUsers = await _userRepo.GetUsersByCompanyIdAsync(actor.CompanyId.Value);
-
-            return allCompanyUsers
-                .Where(u => u.Id != actor.Id)
+            return (await _userRepo.GetUsersByIds(userIds))
+                .Where(u => u.IsActive)
                 .ToList();
         }
     }

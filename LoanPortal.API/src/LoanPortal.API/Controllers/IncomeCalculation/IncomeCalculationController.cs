@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using LoanPortal.Core.Entities;
+using LoanPortal.Core.Exceptions;
 using LoanPortal.Core.Interfaces;
 using static LoanPortal.API.Helper.ResponseHelper;
 
@@ -26,6 +27,10 @@ namespace LoanPortal.API.Controllers.IncomeCalculation
                 var result = await _incomeCalculationService.GetByScenarioId(scenarioId);
                 return Ok(SuccessResponse(result));
             }
+            catch (ForbiddenException ex)
+            {
+                return StatusCode(403, ErrorResponse<object>(403, ex.Message));
+            }
             catch (Exception ex)
             {
                 return StatusCode(500, ErrorResponse<List<IncomeCalculationDocument>>(500, ex.Message));
@@ -42,6 +47,10 @@ namespace LoanPortal.API.Controllers.IncomeCalculation
                     return NotFound(ErrorResponse<IncomeCalculationDocument>(404, $"Income calculation with ID {id} was not found."));
                 return Ok(SuccessResponse(result));
             }
+            catch (ForbiddenException ex)
+            {
+                return StatusCode(403, ErrorResponse<object>(403, ex.Message));
+            }
             catch (Exception ex)
             {
                 return StatusCode(500, ErrorResponse<IncomeCalculationDocument>(500, ex.Message));
@@ -55,6 +64,10 @@ namespace LoanPortal.API.Controllers.IncomeCalculation
             {
                 var result = await _incomeCalculationService.Save(doc);
                 return Ok(SuccessResponse(result));
+            }
+            catch (ForbiddenException ex)
+            {
+                return StatusCode(403, ErrorResponse<object>(403, ex.Message));
             }
             catch (Exception ex)
             {
@@ -70,6 +83,10 @@ namespace LoanPortal.API.Controllers.IncomeCalculation
                 var result = await _incomeCalculationService.Update(id, doc);
                 return Ok(SuccessResponse(result));
             }
+            catch (ForbiddenException ex)
+            {
+                return StatusCode(403, ErrorResponse<object>(403, ex.Message));
+            }
             catch (Exception ex)
             {
                 return StatusCode(500, ErrorResponse<IncomeCalculationDocument>(500, ex.Message));
@@ -84,6 +101,10 @@ namespace LoanPortal.API.Controllers.IncomeCalculation
                 await _incomeCalculationService.DeleteById(id);
                 return Ok(SuccessResponse(true));
             }
+            catch (ForbiddenException ex)
+            {
+                return StatusCode(403, ErrorResponse<object>(403, ex.Message));
+            }
             catch (Exception ex)
             {
                 return StatusCode(500, ErrorResponse<bool>(500, ex.Message));
@@ -97,6 +118,10 @@ namespace LoanPortal.API.Controllers.IncomeCalculation
             {
                 await _incomeCalculationService.DeleteByScenarioId(scenarioId);
                 return Ok(SuccessResponse(true));
+            }
+            catch (ForbiddenException ex)
+            {
+                return StatusCode(403, ErrorResponse<object>(403, ex.Message));
             }
             catch (Exception ex)
             {

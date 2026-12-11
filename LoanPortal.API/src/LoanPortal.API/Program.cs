@@ -144,6 +144,8 @@ builder.Services.AddScoped<ILoginUserDetails, LoginUserDetails>();
 
 builder.Services.AddScoped<IPreApprovalService, PreApprovalService>();
 builder.Services.AddSingleton<IPreApprovalRepository, PreApprovalRepository>();
+builder.Services.AddSingleton<IQuoteShareRepository, QuoteShareRepository>();
+builder.Services.AddScoped<IQuoteShareService, QuoteShareService>();
 builder.Services.AddScoped<IUserService, UserService>();
 builder.Services.AddSingleton<IUserRepository, UserRepository>();
 builder.Services.AddSingleton<IUserHelper, UserHelper>();
@@ -156,7 +158,7 @@ builder.Services.AddScoped<ITeamService, TeamService>();
 builder.Services.AddScoped<IAiStrategyService, AiStrategyService>();
 builder.Services.AddSingleton<ICountyLoanLimitRepository, CountyLoanLimitRepository>();
 builder.Services.AddSingleton<IIncomeCalculationRepository, IncomeCalculationRepository>();
-builder.Services.AddSingleton<IIncomeCalculationService, IncomeCalculationService>();
+builder.Services.AddScoped<IIncomeCalculationService, IncomeCalculationService>();
 builder.Services.AddScoped<ICountyLoanLimitService, CountyLoanLimitService>();
 
 // XML import feature
@@ -181,6 +183,7 @@ builder.Services.AddScoped<INotificationService, NotificationService>();
 builder.Services.AddScoped<INotificationEventHandler, QuoteCreatedHandler>();
 builder.Services.AddScoped<INotificationEventHandler, QuoteUpdatedHandler>();
 builder.Services.AddScoped<INotificationEventHandler, QuoteStatusChangedHandler>();
+builder.Services.AddScoped<INotificationEventHandler, QuoteSharedHandler>();
 builder.Services.AddScoped<INotificationEventHandler, BorrowerSubmittedEmploymentHandler>();
 builder.Services.AddScoped<INotificationEventHandler, BorrowerCreatedViaLinkHandler>();
 builder.Services.AddScoped<INotificationEventHandler, XmlImportCompletedHandler>();

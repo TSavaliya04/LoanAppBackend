@@ -21,6 +21,9 @@ public class PreApprovalService : IPreApprovalService
     private readonly ICountyLoanLimitRepository _countyRepository;
     private readonly IIncomeCalculationService _incomeCalculationService;
     private readonly INotificationService _notificationService;
+    private readonly IQuoteShareService _quoteShareService;
+    private readonly IQuoteShareRepository _quoteShareRepository;
+    private readonly ILogger<PreApprovalService> _logger;
 
     public PreApprovalService(
         ILoginUserDetails loginUserDetails,
@@ -29,9 +32,14 @@ public class PreApprovalService : IPreApprovalService
         ICompanyRepository companyRepository,
         ICountyLoanLimitRepository countyRepository,
         IIncomeCalculationService incomeCalculationService,
-        INotificationService notificationService
+        INotificationService notificationService,
+        IQuoteShareService quoteShareService,
+        IQuoteShareRepository quoteShareRepository,
+        ILogger<PreApprovalService> logger
     )
     {
+        _quoteShareService = quoteShareService;
+        _quoteShareRepository = quoteShareRepository;
         _loginUserDetails = loginUserDetails;
         _preApprovalRepository = preApprovalRepository;
         _userRepository = userRepository;
@@ -46,6 +54,10 @@ public class PreApprovalService : IPreApprovalService
         var document = await _preApprovalRepository.GetByIdAsync(id);
         if (document?.Id == null || document.Id == Guid.Empty)
             throw new NotFoundException($"Pre Approval with ID {id} was not found.");
+
+        var access = await _quoteShareService.EnsureAccessAsync(document, QuoteAccess.View);
+        document.IsOwner = access == QuoteAccess.Owner;
+        document.CanEdit = access >= QuoteAccess.Edit;
 
         // Enrich RefinanceInfo with CountyName — batch all unique IDs in parallel
         if (document.Scenarios != null)
@@ -81,7 +93,7 @@ public class PreApprovalService : IPreApprovalService
             }
         }
 
-        if (!document.IsViewedByLO)
+        if (!document.IsViewedByLO && document.IsOwner)
         {
             document.IsViewedByLO = true;
             _ = Task.Run(() => _preApprovalRepository.UpdateAsync(document.Id, document));
@@ -159,8 +171,8 @@ public class PreApprovalService : IPreApprovalService
     public async Task<PreApprovalReport> GetPreApprovalReport(Guid preApprovalId, Guid scenarioId)
     {
         try
-        {              
-            PreApprovalDocument preApproval = await _preApprovalRepository.GetByIdAsync(preApprovalId);
+        {
+            PreApprovalDocument preApproval = await _quoteShareService.EnsureAccessAsync(preApprovalId, QuoteAccess.View);
             ScenarioDTO scenario = preApproval.Scenarios.FirstOrDefault(s => s.Id == scenarioId);
 
             UserDTO agent = UserHelper.MaptoUserDTO(await _userRepository.GetUserById(_loginUserDetails.UserID));
@@ -245,7 +257,7 @@ public class PreApprovalService : IPreApprovalService
         FHAReport report = new FHAReport();
         try
         {
-            PreApprovalDocument preApproval = await _preApprovalRepository.GetByIdAsync(preApprovalId);
+            PreApprovalDocument preApproval = await _quoteShareService.EnsureAccessAsync(preApprovalId, QuoteAccess.View);
             ScenarioDTO scenario = preApproval.Scenarios.FirstOrDefault(s => s.Id == scenarioId);
             UserEntity user = await _userRepository.GetUserById(_loginUserDetails.UserID);
 
@@ -399,7 +411,7 @@ public class PreApprovalService : IPreApprovalService
 
     public async Task<QuickQuote> GetQuickQuote(Guid preApprovalId, Guid scenarioId)
     {
-        PreApprovalDocument preApproval = await _preApprovalRepository.GetByIdAsync(preApprovalId);
+        PreApprovalDocument preApproval = await _quoteShareService.EnsureAccessAsync(preApprovalId, QuoteAccess.View);
         ScenarioDTO scenario = preApproval.Scenarios.FirstOrDefault(s => s.Id == scenarioId);
 
         QuickQuote quote = new QuickQuote();
@@ -477,8 +489,8 @@ public class PreApprovalService : IPreApprovalService
     {
         try
         {
-            PreApprovalDocument preApproval = await _preApprovalRepository.GetByIdAsync(preApprovalId);
-            
+            PreApprovalDocument preApproval = await _quoteShareService.EnsureAccessAsync(preApprovalId, QuoteAccess.Owner);
+
             PreApprovalDocument clonedPreApproval = preApproval;
             clonedPreApproval.Id = Guid.NewGuid();
             clonedPreApproval.CreatedAt = DateTime.UtcNow;
@@ -523,6 +535,7 @@ public class PreApprovalService : IPreApprovalService
                 var existing = await _preApprovalRepository.GetByIdAsync(preApproval.Id.Value);
                 if (existing != null)
                 {
+                    await _quoteShareService.EnsureAccessAsync(existing, QuoteAccess.Edit);
                     preApprovalDocument.UserId = existing.UserId;
                     preApprovalDocument.CreatedAt = existing.CreatedAt;
                 }
@@ -569,7 +582,16 @@ public class PreApprovalService : IPreApprovalService
             if (preApprovalIds == null || !preApprovalIds.Any())
                 throw new ValidationException("PreApproval IDs cannot be null or empty");
 
+            preApprovalIds = preApprovalIds.Distinct().ToList();
+            foreach (var id in preApprovalIds)
+            {
+                var quote = await _preApprovalRepository.GetByIdAsync(id);
+                if (quote != null && quote.Id != Guid.Empty)
+                    await _quoteShareService.EnsureAccessAsync(quote, QuoteAccess.Owner);
+            }
+
             await _preApprovalRepository.DeleteManyAsync(preApprovalIds);
+            await _quoteShareRepository.DeleteByPreApprovalIdsAsync(preApprovalIds);
 
             // Cascade: delete all income calculator data linked to these PreApprovals
             foreach (var id in preApprovalIds)
@@ -585,7 +607,7 @@ public class PreApprovalService : IPreApprovalService
     {
         try
         {
-            var preApprovalDoc = await _preApprovalRepository.GetByIdAsync(id);
+            var preApprovalDoc = await _quoteShareService.EnsureAccessAsync(id, QuoteAccess.Edit);
             var oldStatus = preApprovalDoc.Status; // capture before overwriting
             preApprovalDoc.Status = status;
             preApprovalDoc.StatusUpdatedAt = DateTime.Now;
@@ -663,20 +685,22 @@ public class PreApprovalService : IPreApprovalService
     public async Task<PagedContinueWorkingQuotesDTO> GetContinueWorkingQuotes(GetContinueWorkingRequest request)
     {
         var userId = _loginUserDetails.UserID;
-        var user = await _userRepository.GetUserById(userId);
-        Guid? teamId = user?.TeamId;
-        Guid? queryTeamId = teamId.HasValue ? teamId : null;
-        Guid? queryUserId = teamId.HasValue ? null : userId;
+        request ??= new GetContinueWorkingRequest();
 
-        var (quotes, totalCount) = await _preApprovalRepository.GetRecentQuotesAsync(queryTeamId, queryUserId, request);
+        var sharedWithMe = request.Scope == QuoteListScope.Mine
+            ? new Dictionary<Guid, QuoteShareDocument>()
+            : (await _quoteShareRepository.GetBySharedWithUserAsync(userId)).ToDictionary(s => s.PreApprovalId);
+
+        var (quotes, totalCount) = await _preApprovalRepository.GetRecentQuotesAsync(userId, sharedWithMe.Keys.ToList(), request);
+
+        var shareCounts = await _quoteShareRepository.GetShareCountsAsync(quotes.Select(q => q.Id));
 
         // Collect all unique user IDs needed across all quotes, then batch-fetch in one DB call
         var userIdsToFetch = new HashSet<Guid>(quotes.Select(q => q.UserId));
-        if (teamId.HasValue)
-        {
-            foreach (var q in quotes)
-                if (q.UpdatedBy.HasValue) userIdsToFetch.Add(q.UpdatedBy.Value);
-        }
+        foreach (var q in quotes)
+            if (q.UpdatedBy.HasValue) userIdsToFetch.Add(q.UpdatedBy.Value);
+        foreach (var share in sharedWithMe.Values)
+            userIdsToFetch.Add(share.SharedByUserId);
         var usersMap = (await _userRepository.GetUsersByIds(userIdsToFetch.ToList()))
             .ToDictionary(u => u.Id, u => $"{u.FirstName} {u.LastName}".Trim());
 
@@ -722,8 +746,14 @@ public class PreApprovalService : IPreApprovalService
             usersMap.TryGetValue(quote.UserId, out var ownerName);
 
             string updatedByName = null;
-            if (teamId.HasValue && quote.UpdatedBy.HasValue)
+            if (quote.UpdatedBy.HasValue)
                 usersMap.TryGetValue(quote.UpdatedBy.Value, out updatedByName);
+
+            var isOwner = quote.UserId == userId;
+            sharedWithMe.TryGetValue(quote.Id, out var myShare);
+            string? sharedByName = null;
+            if (!isOwner && myShare != null)
+                usersMap.TryGetValue(myShare.SharedByUserId, out sharedByName);
 
             result.Add(new ContinueWorkingQuoteDTO
             {
@@ -736,7 +766,11 @@ public class PreApprovalService : IPreApprovalService
                 UpdatedBy = updatedByName,
                 TotalScenarios = quote.Scenarios?.Count ?? 0,
                 IsCreatedByBorrower = quote.IsCreatedByBorrower,
-                IsViewedByLO = quote.IsViewedByLO
+                IsViewedByLO = quote.IsViewedByLO,
+                IsOwner = isOwner,
+                CanEdit = isOwner || (myShare?.CanEdit ?? false),
+                SharedWithCount = shareCounts.TryGetValue(quote.Id, out var count) ? count : 0,
+                SharedByName = sharedByName
             });
         }
 

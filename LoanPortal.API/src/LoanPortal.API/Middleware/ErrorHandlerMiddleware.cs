@@ -23,6 +23,30 @@ public class ErrorHandlerMiddleware
     }
     catch (Exception error)
     {
+      var (statusCode, message) = error switch
+      {
+        ImportValidationException => ((int)HttpStatusCode.BadRequest, error.Message),
+        ValidationException => ((int)HttpStatusCode.BadRequest, error.Message),
+        XmlParseException => ((int)HttpStatusCode.BadRequest, error.Message),
+        TemporaryPasswordExpiredException => ((int)HttpStatusCode.Forbidden, error.Message),
+        ForbiddenException => ((int)HttpStatusCode.Forbidden, error.Message),
+        NotFoundException => ((int)HttpStatusCode.NotFound, error.Message),
+        KeyNotFoundException => ((int)HttpStatusCode.NotFound, error.Message),
+        _ => ((int)HttpStatusCode.InternalServerError,
+              "An unexpected error occurred. Please contact support with the correlation id shown below.")
+      };
+
+      // One event, with the exception object so the stack trace and inner
+      // exceptions are preserved and searchable.
+      _logger.LogError(error,
+        "Unhandled exception for {RequestMethod} {RequestPath} (CorrelationId: {CorrelationId})",
+        context.Request.Method,
+        context.Request.Path,
+        context.TraceIdentifier);
+
+      if (context.Response.HasStarted)
+        return;
+
       var response = context.Response;
       response.ContentType = "application/json";
       int errorCode;

@@ -8,6 +8,7 @@ namespace LoanPortal.Shared.Enum
         BorrowerSubmittedEmployment = 4,
         BorrowerCreatedViaLink = 5,
         XmlImportCompleted = 6,
+        QuoteShared        = 7,
     }
 }
 

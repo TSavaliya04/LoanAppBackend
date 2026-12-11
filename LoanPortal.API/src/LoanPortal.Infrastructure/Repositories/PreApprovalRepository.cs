@@ -202,10 +202,32 @@ namespace LoanPortal.Infrastructure.Repositories
 
 
 
-        public async Task<(List<PreApprovalDocument> Items, int TotalCount)> GetRecentQuotesAsync(Guid? teamId, Guid? userId, GetContinueWorkingRequest request)
+        public async Task<(List<PreApprovalDocument> Items, int TotalCount)> GetRecentQuotesAsync(Guid userId, List<Guid> sharedPreApprovalIds, GetContinueWorkingRequest request)
         {
-            var matchDoc = new BsonDocument();
             var pipeline = new List<BsonDocument>();
+
+            var ownedFilter = new BsonDocument("userId", new BsonBinaryData(userId, GuidRepresentation.Standard));
+            var sharedFilter = new BsonDocument("_id", new BsonDocument("$in", new BsonArray(
+                (sharedPreApprovalIds ?? new List<Guid>()).Select(id => new BsonBinaryData(id, GuidRepresentation.Standard)))));
+
+            // Filter on top-level fields before the $lookup so the userId / _id indexes are used.
+            var matchDoc = request.Scope switch
+            {
+                QuoteListScope.Mine => ownedFilter,
+                QuoteListScope.SharedWithMe => sharedFilter,
+                _ => new BsonDocument("$or", new BsonArray { ownedFilter, sharedFilter })
+            };
+
+            if (request.Status.HasValue && request.Status.Value != 0)
+            {
+                matchDoc = new BsonDocument("$and", new BsonArray
+                {
+                    matchDoc,
+                    new BsonDocument("status", request.Status.Value)
+                });
+            }
+
+            pipeline.Add(new BsonDocument("$match", matchDoc));
 
             pipeline.Add(new BsonDocument("$lookup", new BsonDocument
             {
@@ -216,25 +238,6 @@ namespace LoanPortal.Infrastructure.Repositories
             }));
 
             pipeline.Add(new BsonDocument("$unwind", "$user"));
-
-            if (teamId.HasValue)
-            {
-                matchDoc.Add("user.teamId", new BsonBinaryData(teamId.Value, GuidRepresentation.Standard));
-            }
-            else if (userId.HasValue)
-            {
-                matchDoc.Add("userId", new BsonBinaryData(userId.Value, GuidRepresentation.Standard));
-            }
-
-            if (request.Status.HasValue && request.Status.Value != 0)
-            {
-                matchDoc.Add("status", request.Status.Value);
-            }
-
-            if (matchDoc.ElementCount > 0)
-            {
-                pipeline.Add(new BsonDocument("$match", matchDoc));
-            }
 
             // Add a computed field for searching: borrower name from latest scenario, and owner full name
             pipeline.Add(new BsonDocument("$addFields", new BsonDocument

@@ -1046,6 +1046,13 @@ namespace LoanPortal.Core.Entities
 
         [BsonElement("isViewedByLO")]
         public bool IsViewedByLO { get; set; }
+
+        // Filled per request for the caller; never stored.
+        [BsonIgnore]
+        public bool IsOwner { get; set; }
+
+        [BsonIgnore]
+        public bool CanEdit { get; set; }
     }
 
     [BsonIgnoreExtraElements]

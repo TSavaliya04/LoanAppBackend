@@ -13,6 +13,8 @@ namespace LoanPortal.Core.Interfaces
         Task NotifyQuoteUpdatedAsync(PreApprovalDocument quote, UserEntity actor, bool sendPush = true);
 
         /// <summary>Notifies all valid company-mates (excluding actor) when a quote's status changes.</summary>
+        Task NotifyQuoteSharedAsync(PreApprovalDocument quote, UserEntity actor, List<Guid> recipientUserIds, bool sendPush = true);
+
         Task NotifyQuoteStatusChangedAsync(PreApprovalDocument quote, UserEntity actor, int oldStatus, int newStatus, bool sendPush = true);
 
         /// <summary>Notifies the LO when a borrower submits their employment history.</summary>

@@ -58,5 +58,8 @@ namespace LoanPortal.Infrastructure
         /// <summary>Stores in-app notifications for all users.</summary>
         public IMongoCollection<NotificationDocument> Notifications =>
             _database.GetCollection<NotificationDocument>("Notifications");
+
+        public IMongoCollection<QuoteShareDocument> QuoteShares =>
+            _database.GetCollection<QuoteShareDocument>("QuoteShares");
     }
 }

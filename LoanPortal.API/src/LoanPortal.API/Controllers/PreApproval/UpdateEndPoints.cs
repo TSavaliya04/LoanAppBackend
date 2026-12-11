@@ -1,4 +1,4 @@
-﻿using Ardalis.ApiEndpoints;
+using Ardalis.ApiEndpoints;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -30,6 +30,10 @@ namespace LoanPortal.API.Controllers.PreApproval
             {
                 return NotFound(ErrorResponse<BorrowerInfoDTO>(404, ex.Message));
             }
+            catch (ForbiddenException ex)
+            {
+                return StatusCode(403, ErrorResponse<object>(403, ex.Message));
+            }
             catch (Exception ex)
             {
                 return StatusCode(500, ErrorResponse<BorrowerInfoDTO>(500, ex.Message));
@@ -50,6 +54,10 @@ namespace LoanPortal.API.Controllers.PreApproval
                 return NotFound(
                     ErrorResponse<LoanProgramDTO>(404, ex.Message)
                 );
+            }
+            catch (ForbiddenException ex)
+            {
+                return StatusCode(403, ErrorResponse<object>(403, ex.Message));
             }
             catch (Exception ex)
             {
